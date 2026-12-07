@@ -26,6 +26,7 @@ class CycleDetectionError(KilnDomainError):
 class ProbeReadingInput:
     probe_id: str
     zone_id: str
+    kiln_id: str
     ts_iso: str
     ts_utc_sec: float
     dry_bulb_c: float

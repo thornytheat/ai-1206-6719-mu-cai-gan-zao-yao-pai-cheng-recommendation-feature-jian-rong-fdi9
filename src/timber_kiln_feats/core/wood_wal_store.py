@@ -286,6 +286,98 @@ class WoodWalStore:
                         )
                         """
                     )
+                    # ---- Published probe-reading recall subsystem --------
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS kiln_probe_readings (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            kiln_id TEXT NOT NULL,
+                            zone_id TEXT NOT NULL,
+                            probe_id TEXT NOT NULL,
+                            ts_utc_sec REAL NOT NULL,
+                            fingerprint TEXT NOT NULL,
+                            assembly_batch_id INTEGER NOT NULL,
+                            observed_at_utc TEXT NOT NULL,
+                            UNIQUE(kiln_id, zone_id, probe_id, ts_utc_sec)
+                        )
+                        """
+                    )
+                    # Junction table: the same physical reading may feed many
+                    # assembly batches; recall impact analysis must see all of them.
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS kiln_reading_observations (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            assembly_batch_id INTEGER NOT NULL,
+                            kiln_id TEXT NOT NULL,
+                            zone_id TEXT NOT NULL,
+                            probe_id TEXT NOT NULL,
+                            ts_utc_sec REAL NOT NULL,
+                            UNIQUE(assembly_batch_id, kiln_id, zone_id, probe_id, ts_utc_sec)
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS kiln_probe_recalls (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            idempotency_key TEXT NOT NULL UNIQUE,
+                            kiln_id TEXT NOT NULL,
+                            zone_id TEXT NOT NULL,
+                            probe_id TEXT NOT NULL,
+                            ts_utc_sec REAL NOT NULL,
+                            fingerprint TEXT NOT NULL,
+                            reason TEXT NOT NULL,
+                            operator TEXT NOT NULL,
+                            created_at_utc TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS kiln_assembly_batches (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            payload_json TEXT NOT NULL,
+                            config_hash TEXT NOT NULL,
+                            archive_record_ids_json TEXT NOT NULL,
+                            created_at_utc TEXT NOT NULL
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS kiln_zone_provenance (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            assembly_batch_id INTEGER NOT NULL,
+                            archive_record_id INTEGER NOT NULL,
+                            kiln_id TEXT NOT NULL,
+                            zone_id TEXT NOT NULL,
+                            schedule_ts_iso TEXT NOT NULL,
+                            tier_used TEXT NOT NULL,
+                            selected_probe_id TEXT NOT NULL,
+                            source_reading_keys_json TEXT NOT NULL,
+                            disposition TEXT NOT NULL DEFAULT 'PUBLISHED'
+                        )
+                        """
+                    )
+                    conn.execute(
+                        """
+                        CREATE TABLE IF NOT EXISTS kiln_recall_impacts (
+                            id INTEGER PRIMARY KEY AUTOINCREMENT,
+                            recall_id INTEGER NOT NULL,
+                            assembly_batch_id INTEGER NOT NULL,
+                            archive_record_id INTEGER NOT NULL,
+                            kiln_id TEXT NOT NULL,
+                            zone_id TEXT NOT NULL,
+                            disposition TEXT NOT NULL,
+                            reason_code TEXT NOT NULL,
+                            impacted_tier TEXT NOT NULL,
+                            source_reading_keys_json TEXT NOT NULL,
+                            created_at_utc TEXT NOT NULL,
+                            UNIQUE(recall_id, assembly_batch_id, archive_record_id, zone_id)
+                        )
+                        """
+                    )
                     conn.execute("COMMIT")
                 except Exception:
                     conn.execute("ROLLBACK")
@@ -522,3 +614,343 @@ class WoodWalStore:
             operator=str(row["operator"]),
             notes=str(row["notes"]),
         )
+
+    # ------------------------------------------------------------------
+    # Published probe-reading recall persistence
+    # ------------------------------------------------------------------
+    def record_observed_readings(
+        self,
+        readings: Sequence[dict[str, Any]],
+        assembly_batch_id: int,
+    ) -> int:
+        """Upsert every probe reading observed by an assembly batch.
+
+        The canonical reading row keeps one identity/fingerprint (first
+        observation wins; the fingerprint is identical by construction), while
+        ``kiln_reading_observations`` records every batch that used the reading
+        so recall impact analysis cannot miss later consumers.
+        """
+        if not readings:
+            return 0
+        now = utc_now_iso()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    inserted = 0
+                    for r in readings:
+                        cur = conn.execute(
+                            """
+                            INSERT OR IGNORE INTO kiln_probe_readings
+                            (kiln_id, zone_id, probe_id, ts_utc_sec, fingerprint,
+                             assembly_batch_id, observed_at_utc)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                str(r["kiln_id"]),
+                                str(r["zone_id"]),
+                                str(r["probe_id"]),
+                                float(r["ts_utc_sec"]),
+                                str(r["fingerprint"]),
+                                int(assembly_batch_id),
+                                now,
+                            ),
+                        )
+                        inserted += int(cur.rowcount)
+                        conn.execute(
+                            """
+                            INSERT OR IGNORE INTO kiln_reading_observations
+                            (assembly_batch_id, kiln_id, zone_id, probe_id, ts_utc_sec)
+                            VALUES (?, ?, ?, ?, ?)
+                            """,
+                            (
+                                int(assembly_batch_id),
+                                str(r["kiln_id"]),
+                                str(r["zone_id"]),
+                                str(r["probe_id"]),
+                                float(r["ts_utc_sec"]),
+                            ),
+                        )
+                    conn.execute("COMMIT")
+                    return inserted
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+    def get_observed_reading(self, kiln_id: str, zone_id: str, probe_id: str, ts_utc_sec: float) -> dict[str, Any] | None:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    """
+                    SELECT * FROM kiln_probe_readings
+                    WHERE kiln_id = ? AND zone_id = ? AND probe_id = ? AND ts_utc_sec = ?
+                    """,
+                    (str(kiln_id), str(zone_id), str(probe_id), float(ts_utc_sec)),
+                ).fetchone()
+                return dict(row) if row is not None else None
+
+    def list_batches_observing_reading(self, kiln_id: str, zone_id: str, probe_id: str, ts_utc_sec: float) -> list[int]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT assembly_batch_id FROM kiln_reading_observations
+                    WHERE kiln_id = ? AND zone_id = ? AND probe_id = ? AND ts_utc_sec = ?
+                    ORDER BY assembly_batch_id ASC
+                    """,
+                    (str(kiln_id), str(zone_id), str(probe_id), float(ts_utc_sec)),
+                ).fetchall()
+                return [int(r["assembly_batch_id"]) for r in rows]
+
+    def list_withdrawn_reading_keys(self) -> set[tuple[str, str, str, float]]:
+        """Snapshot of currently withdrawn readings; consulted under the recall lock."""
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT kiln_id, zone_id, probe_id, ts_utc_sec FROM kiln_probe_recalls"
+                ).fetchall()
+                return {
+                    (str(r["kiln_id"]), str(r["zone_id"]), str(r["probe_id"]), float(r["ts_utc_sec"]))
+                    for r in rows
+                }
+
+    def insert_recall(
+        self,
+        idempotency_key: str,
+        kiln_id: str,
+        zone_id: str,
+        probe_id: str,
+        ts_utc_sec: float,
+        fingerprint: str,
+        reason: str,
+        operator: str,
+    ) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO kiln_probe_recalls
+                        (idempotency_key, kiln_id, zone_id, probe_id, ts_utc_sec,
+                         fingerprint, reason, operator, created_at_utc)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            str(idempotency_key),
+                            str(kiln_id),
+                            str(zone_id),
+                            str(probe_id),
+                            float(ts_utc_sec),
+                            str(fingerprint),
+                            str(reason),
+                            str(operator),
+                            now,
+                        ),
+                    )
+                    recall_id = int(cur.lastrowid)
+                    conn.execute("COMMIT")
+                    return recall_id
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+    def get_recall_by_idempotency_key(self, idempotency_key: str) -> dict[str, Any] | None:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM kiln_probe_recalls WHERE idempotency_key = ?",
+                    (str(idempotency_key),),
+                ).fetchone()
+                return dict(row) if row is not None else None
+
+    def get_recall(self, recall_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM kiln_probe_recalls WHERE id = ?",
+                    (int(recall_id),),
+                ).fetchone()
+                return dict(row) if row is not None else None
+
+    def create_assembly_batch(self, payload: dict[str, Any], config_hash: str, archive_record_ids: Sequence[int]) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT INTO kiln_assembly_batches
+                        (payload_json, config_hash, archive_record_ids_json, created_at_utc)
+                        VALUES (?, ?, ?, ?)
+                        """,
+                        (
+                            json.dumps(payload, sort_keys=True, ensure_ascii=False),
+                            str(config_hash),
+                            json.dumps(list(archive_record_ids), sort_keys=True),
+                            now,
+                        ),
+                    )
+                    batch_id = int(cur.lastrowid)
+                    conn.execute("COMMIT")
+                    return batch_id
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+    def get_assembly_batch(self, batch_id: int) -> dict[str, Any] | None:
+        with self._lock:
+            with self._connect() as conn:
+                row = conn.execute(
+                    "SELECT * FROM kiln_assembly_batches WHERE id = ?",
+                    (int(batch_id),),
+                ).fetchone()
+                if row is None:
+                    return None
+                item = dict(row)
+                item["payload"] = json.loads(item.pop("payload_json"))
+                item["archive_record_ids"] = json.loads(item.pop("archive_record_ids_json"))
+                return item
+
+    def record_zone_provenance(self, entries: Sequence[dict[str, Any]]) -> list[int]:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    ids: list[int] = []
+                    for e in entries:
+                        cur = conn.execute(
+                            """
+                            INSERT INTO kiln_zone_provenance
+                            (assembly_batch_id, archive_record_id, kiln_id, zone_id,
+                             schedule_ts_iso, tier_used, selected_probe_id,
+                             source_reading_keys_json, disposition)
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                            """,
+                            (
+                                int(e["assembly_batch_id"]),
+                                int(e["archive_record_id"]),
+                                str(e["kiln_id"]),
+                                str(e["zone_id"]),
+                                str(e["schedule_ts_iso"]),
+                                str(e["tier_used"]),
+                                str(e["selected_probe_id"]),
+                                json.dumps(list(e["source_reading_keys"]), sort_keys=True, ensure_ascii=False),
+                                str(e.get("disposition", "PUBLISHED")),
+                            ),
+                        )
+                        ids.append(int(cur.lastrowid))
+                    conn.execute("COMMIT")
+                    return ids
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+    def list_provenance_for_batches(self, batch_ids: Sequence[int]) -> list[dict[str, Any]]:
+        ids = [int(b) for b in batch_ids]
+        if not ids:
+            return []
+        placeholders = ",".join("?" for _ in ids)
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    f"""
+                    SELECT * FROM kiln_zone_provenance
+                    WHERE assembly_batch_id IN ({placeholders})
+                    ORDER BY id ASC
+                    """,
+                    ids,
+                ).fetchall()
+                out: list[dict[str, Any]] = []
+                for row in rows:
+                    item = dict(row)
+                    item["source_reading_keys"] = json.loads(item.pop("source_reading_keys_json"))
+                    out.append(item)
+                return out
+
+    def list_all_provenance(self) -> list[dict[str, Any]]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute("SELECT * FROM kiln_zone_provenance ORDER BY id ASC").fetchall()
+                out: list[dict[str, Any]] = []
+                for row in rows:
+                    item = dict(row)
+                    item["source_reading_keys"] = json.loads(item.pop("source_reading_keys_json"))
+                    out.append(item)
+                return out
+
+    def update_provenance_disposition(self, provenance_id: int, disposition: str) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    conn.execute(
+                        "UPDATE kiln_zone_provenance SET disposition = ? WHERE id = ?",
+                        (str(disposition), int(provenance_id)),
+                    )
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+    def insert_recall_impact(self, impact: dict[str, Any]) -> int:
+        now = utc_now_iso()
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                try:
+                    cur = conn.execute(
+                        """
+                        INSERT OR IGNORE INTO kiln_recall_impacts
+                        (recall_id, assembly_batch_id, archive_record_id, kiln_id, zone_id,
+                         disposition, reason_code, impacted_tier, source_reading_keys_json, created_at_utc)
+                        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (
+                            int(impact["recall_id"]),
+                            int(impact["assembly_batch_id"]),
+                            int(impact["archive_record_id"]),
+                            str(impact["kiln_id"]),
+                            str(impact["zone_id"]),
+                            str(impact["disposition"]),
+                            str(impact["reason_code"]),
+                            str(impact["impacted_tier"]),
+                            json.dumps(list(impact["source_reading_keys"]), sort_keys=True, ensure_ascii=False),
+                            now,
+                        ),
+                    )
+                    impact_id = int(cur.lastrowid) if cur.rowcount > 0 else -1
+                    conn.execute("COMMIT")
+                    return impact_id
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+
+    def list_impacts_for_recall(self, recall_id: int) -> list[dict[str, Any]]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM kiln_recall_impacts WHERE recall_id = ? ORDER BY id ASC",
+                    (int(recall_id),),
+                ).fetchall()
+                out: list[dict[str, Any]] = []
+                for row in rows:
+                    item = dict(row)
+                    item["source_reading_keys"] = json.loads(item.pop("source_reading_keys_json"))
+                    out.append(item)
+                return out
+
+    def list_suspended_provenance(self) -> list[dict[str, Any]]:
+        with self._lock:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    "SELECT * FROM kiln_zone_provenance WHERE disposition = 'SUSPENDED' ORDER BY id ASC"
+                ).fetchall()
+                out: list[dict[str, Any]] = []
+                for row in rows:
+                    item = dict(row)
+                    item["source_reading_keys"] = json.loads(item.pop("source_reading_keys_json"))
+                    out.append(item)
+                return out

@@ -40,6 +40,7 @@ class LumberCutGuardService:
                 ProbeReadingInput(
                     probe_id=str(raw_probe.get("probe_id", f"{zone_id}-P{idx}")),
                     zone_id=zone_id,
+                    kiln_id=kiln_id,
                     ts_iso=ts_iso,
                     ts_utc_sec=ts_sec,
                     dry_bulb_c=float(raw_probe.get("dry_bulb_c", 0.0)),

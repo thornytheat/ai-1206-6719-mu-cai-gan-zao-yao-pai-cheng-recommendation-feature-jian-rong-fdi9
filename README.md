@@ -13,6 +13,7 @@
 - **批不变排程特征帧打包 (`kiln_frame_pack`)**：以显式有效位置掩码隔离多窑区动态 Padding 批次，保证 `batch=1` 与混合长短动态拼批在有效槽位上的输出误差 `< 1e-9`。
 - **乐观锁契约库与哈希广播失效 (`wood_feat_vault`)**：基于 SQLite WAL (`BEGIN IMMEDIATE`) 实现单调版本号乐观锁升级与回滚，变更 `config_hash` 后同步失效下游特征桥接、兜底基线与审计归档缓存。
 - **特征帧与断流审计归档 (`timber_feat_log`)**：记录每次推理的 `config_hash`、兜底层级计数、OOD 拒判统计与原子化 JSON 导出（含只读路径回退）。
+- **已发布探头读数撤回与影响判定 (`probe_recall`)**：从排程特征组装入口撤回单支已发布读数；按窑区血缘区分本区 `live_probe` 的 `RECOMPUTE` 与外区 `chamber_peer_probe` 合成污染的 `SUSPEND`，不搞整窑一刀切；写者优先读写锁保证撤回生效后新帧不再含该读数，`idempotency_key` 保证重试不重复改动，批次快照支持原帧逐位复盘重放。
 
 ## 快速开始
 
@@ -40,6 +41,15 @@ PYTHONPATH=src python3 -m timber_kiln_feats.cli rollback --target-version 2 --ex
 
 # 查看与导出审计日志
 PYTHONPATH=src python3 -m timber_kiln_feats.cli logs --limit 10
+
+# 撤回一支已发布探头读数（同 idempotency-key 重试安全，不重复改动排程结果）
+PYTHONPATH=src python3 -m timber_kiln_feats.cli recall \
+  --kiln-id KILN-BEECH-DEGRADED --zone-id Z1-LIVE-OK --probe-id P-BCH-1 \
+  --ts 2026-12-06T08:58:30Z --idempotency-key recall-0001
+
+# 复盘重放某次组装批次（应用当前撤回），并对暂停结果执行重算
+PYTHONPATH=src python3 -m timber_kiln_feats.cli replay --batch-id 1
+PYTHONPATH=src python3 -m timber_kiln_feats.cli resolve-suspended
 ```
 
 ### 3. 启动 HTTP 服务与 Docker Compose
@@ -64,3 +74,7 @@ curl -s http://127.0.0.1:19219/routes
 | `POST /api/timber/schema/upgrade` | 乐观锁升级树种特征契约版本并广播失效下游缓存 |
 | `POST /api/timber/schema/rollback` | 乐观锁回滚至历史稳定契约版本并重算 `config_hash` |
 | `GET /api/timber/logs` | 查询最近审计归档记录并支持原子快照导出 |
+| `POST /api/timber/probe-recall` | 撤回一支已发布探头读数，判定本区重算 / 外区暂停（幂等） |
+| `POST /api/timber/assembly/replay` | 用不可变批次快照重放组装，应用当前撤回得到修正帧 |
+| `POST /api/timber/suspended/resolve` | 对全部当前暂停窑区结果剔除撤回读数后重算 |
+| `GET /api/timber/suspended` | 列出当前被撤回暂停的窑区结果 |

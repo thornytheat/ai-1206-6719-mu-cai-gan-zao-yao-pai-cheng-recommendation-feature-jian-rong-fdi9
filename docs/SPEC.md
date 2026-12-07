@@ -66,3 +66,29 @@ $$\max |F_{\text{single}} - F_{\text{batched}}| < 10^{-9}$$
 | `E_OOD_THERMODYNAMIC_VIOLATION` | `sensor_out_mux` | 探头读数违反热力学或含水率物理边界 |
 | `E_STALE_CONTRACT_VERSION` | `wood_feat_vault` | 乐观锁提交的 `expected_version` 落后于库内最新版本 |
 | `E_EXPORT_READONLY_FALLBACK` | `timber_feat_log` | 目标导出目录不可写，已记录回退诊断结果 |
+| `E_RECALL_HOME_ZONE_LIVE_READING` | `probe_recall` | 撤回读数是本区 `live_probe` 直接选用读数，该窑区结果判定为 `RECOMPUTE`（同窑其它独立区不停用） |
+| `E_RECALL_PEER_COMPOSITE_CONTAMINATED` | `probe_recall` | 撤回读数经 `chamber_peer_probe` 加权合成进了外区结果，该外区结果判定为 `SUSPEND`，待剔除该读数后重放 |
+| `E_RECALL_RESULT_ALREADY_IMPACTED` | `probe_recall` | 该排程结果已被更早的撤回置为 `SUSPENDED`/`RECOMPUTED`，本次撤回不重复改动 |
+| `E_RECALL_IDEMPOTENT_RETRY` | `probe_recall` | 相同 `idempotency_key` 的撤回重试，直接回放首次结论，不二次改动排程结果 |
+| `E_RECALL_UNKNOWN_READING` | `probe_recall` | 目标读数从未被任何排程特征组装观测到，无法撤回 |
+| `E_RECALL_FINGERPRINT_CONFLICT` | `probe_recall` | 请求携带的 `expected_fingerprint` 与已发布读数指纹不一致，拒绝撤回 |
+| `E_RECALL_BATCH_NOT_FOUND` | `probe_recall` | 重放/重算引用了不存在的组装批次快照 |
+
+## 5. 已发布探头读数撤回（`probe_recall`）
+
+### 5.1 撤回入口与并发顺序
+- 撤回从排程特征组装入口切入：`assemble_features` 在读侧（多读并发）执行，撤回事务在写侧独占执行，使用纯标准库写者优先读写锁线性化。
+- 写者等待期间新进入的组装读侧阻塞，故「撤回生效后发布的任何特征帧」都不可能再包含该读数；组装开始时刻快照已撤回读数集合（`kiln_id, zone_id, probe_id, ts_utc_sec`），在 guard 的 Point-in-Time 过滤之后再做撤回过滤。
+- 读数身份四元组与测量值经规范 JSON（`sort_keys=True`）计算 SHA-256 指纹；同一读数可被多个批次观测，`kiln_probe_readings` 以身份四元组去重保存。
+
+### 5.2 暂停 / 重算判定（不搞整窑一刀切）
+对每个已发布窑区结果，依据其血缘 `source_reading_keys` 判定：
+1. 撤回读数不属于该结果血缘 → 无影响（含独立读数的窑区继续可用）；
+2. 本窑区以 `live_probe` 直接发布该读数 → `RECOMPUTE`：仍有同窑 peer / 树种基线等可用兜底，产出修正结果而不停整窑；
+3. 该读数仅经 `chamber_peer_probe` 合成进外区 → `SUSPEND`：合成结果受污染，暂停服务直至剔除该读数重放；
+4. 结果已处于 `SUSPENDED`/`RECOMPUTED` → 标记 `E_RECALL_RESULT_ALREADY_IMPACTED`，绝不重复改动。
+影响表 `kiln_recall_impacts` 对 `(recall_id, batch, archive, zone)` 建唯一约束，血缘生命周期状态为 `PUBLISHED -> SUSPENDED/RECOMPUTED`。
+
+### 5.3 幂等与可复现
+- 撤回以 `idempotency_key` 唯一约束保证幂等：重试返回 `idempotent_replay=True` 的首次结论，影响行数与血缘状态不发生二次变化。
+- 每次组装在 `kiln_assembly_batches` 保存不可变原始请求快照，并逐区保存血缘；复盘 `replay_assembly_batch` 用同一原始请求重放——无撤回时与原帧逐位一致，撤回生效后产出剔除该读数的修正帧，而原始 `kiln_feature_archive` 归档行保持不变、仍可查询复现。

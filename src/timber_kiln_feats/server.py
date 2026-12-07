@@ -20,6 +20,10 @@ ROUTES_CATALOG = [
     {"method": "POST", "path": "/api/timber/schema/upgrade", "description": "Optimistic-locked schema upgrade and cache invalidation"},
     {"method": "POST", "path": "/api/timber/schema/rollback", "description": "Optimistic-locked schema rollback and cache invalidation"},
     {"method": "GET", "path": "/api/timber/logs", "description": "Query config-hash-bound feature audit archive"},
+    {"method": "POST", "path": "/api/timber/probe-recall", "description": "Withdraw a published probe reading and classify schedule impacts"},
+    {"method": "POST", "path": "/api/timber/assembly/replay", "description": "Replay an assembly batch with current withdrawals applied"},
+    {"method": "POST", "path": "/api/timber/suspended/resolve", "description": "Recompute all currently suspended zone results"},
+    {"method": "GET", "path": "/api/timber/suspended", "description": "List zone results currently suspended by recalls"},
 ]
 
 
@@ -120,6 +124,10 @@ class TimberKilnRequestHandler(BaseHTTPRequestHandler):
                     },
                 )
                 return
+            if path == "/api/timber/suspended":
+                suspended = self.server.engine.recall.list_suspended_results()
+                self._send_json(200, {"ok": True, "count": len(suspended), "results": suspended})
+                return
             self._send_json(404, {"ok": False, "error_code": "E_ROUTE_NOT_FOUND", "message": f"Unknown route: {path}"})
         except KilnDomainError as exc:
             self._send_json(exc.http_status, {"ok": False, **exc.to_dict()})
@@ -165,6 +173,37 @@ class TimberKilnRequestHandler(BaseHTTPRequestHandler):
                     extra_overrides=payload.get("extra_overrides"),
                 )
                 self._send_json(200, {"ok": True, "mutation": asdict(outcome)})
+                return
+            if path == "/api/timber/probe-recall":
+                required = ("kiln_id", "zone_id", "probe_id", "ts", "idempotency_key")
+                missing = [k for k in required if not payload.get(k)]
+                if missing:
+                    raise InvalidKilnInputError(
+                        f"probe-recall requires: {', '.join(required)}",
+                        error_code="E_MISSING_RECALL_PARAMS",
+                        detail={"missing": missing},
+                    )
+                outcome = self.server.engine.recall_probe_reading(
+                    kiln_id=str(payload["kiln_id"]),
+                    zone_id=str(payload["zone_id"]),
+                    probe_id=str(payload["probe_id"]),
+                    ts_iso=str(payload["ts"]),
+                    reason=str(payload.get("reason", "http probe recall")),
+                    operator=str(payload.get("operator", "http_operator")),
+                    idempotency_key=str(payload["idempotency_key"]),
+                    expected_fingerprint=payload.get("expected_fingerprint"),
+                )
+                self._send_json(200, {"ok": True, "recall": asdict(outcome)})
+                return
+            if path == "/api/timber/assembly/replay":
+                batch_id = payload.get("batch_id")
+                if batch_id is None:
+                    raise InvalidKilnInputError("batch_id is required", error_code="E_MISSING_RECALL_PARAMS")
+                self._send_json(200, self.server.engine.replay_assembly_batch(int(batch_id)))
+                return
+            if path == "/api/timber/suspended/resolve":
+                resolution = self.server.engine.resolve_suspended_results()
+                self._send_json(200, {"ok": True, "resolution": asdict(resolution)})
                 return
             self._send_json(404, {"ok": False, "error_code": "E_ROUTE_NOT_FOUND", "message": f"Unknown route: {path}"})
         except KilnDomainError as exc:

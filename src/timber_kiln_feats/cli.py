@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
@@ -25,6 +25,19 @@ from timber_kiln_feats.kiln_frame_pack import (
 from timber_kiln_feats.lumber_cut_guard import (
     DerivedFeatureEdge,
     LumberCutGuardService,
+    ProbeReadingInput,
+)
+from timber_kiln_feats.probe_recall import (
+    DISPOSITION_RECOMPUTE,
+    ProbeReadingKey,
+    ProbeRecallOutcome,
+    ProbeRecallRequest,
+    ProbeRecallService,
+    RecomputeResolution,
+)
+from timber_kiln_feats.probe_recall.recall_ledger import (
+    compute_reading_fingerprint,
+    reading_key_dict,
 )
 from timber_kiln_feats.sensor_out_mux import SensorCandidate, SensorOutMuxService
 from timber_kiln_feats.timber_feat_log import TimberFeatLogService
@@ -41,6 +54,16 @@ def _default_db_path() -> str:
     if env_val:
         return env_val
     return str(_project_root() / "data" / "timber_kiln.sqlite3")
+
+
+def _is_withdrawn(probe: Any, withdrawn: set[tuple[str, str, str, float]]) -> bool:
+    """Match a point-in-time-allowed probe against the withdrawn reading set."""
+    return (
+        str(getattr(probe, "kiln_id", "")),
+        str(getattr(probe, "zone_id", "")),
+        str(getattr(probe, "probe_id", "")),
+        float(getattr(probe, "ts_utc_sec", 0.0)),
+    ) in withdrawn
 
 
 class TimberKilnEngine:
@@ -61,6 +84,7 @@ class TimberKilnEngine:
         self.sensor_mux = SensorOutMuxService(self.species_catalog, self.contract_policy)
         self.frame_packer = KilnFramePackService(self.welford)
         self.feat_log = TimberFeatLogService(self.store)
+        self.recall = ProbeRecallService(self.store)
         self.vault = WoodFeatVaultService(
             store=self.store,
             bridge_service=self.ver_bridge,
@@ -98,7 +122,173 @@ class TimberKilnEngine:
         all_fields = self.contract_policy["schema_generations"]["3"]["fields"]
         self.welford.observe_feature_dicts(records, all_fields)
 
+    # ------------------------------------------------------------------
+    # Probe reading recall entrypoints
+    # ------------------------------------------------------------------
+    def recall_probe_reading(
+        self,
+        kiln_id: str,
+        zone_id: str,
+        probe_id: str,
+        ts_iso: str,
+        reason: str,
+        operator: str,
+        idempotency_key: str,
+        expected_fingerprint: str | None = None,
+    ) -> ProbeRecallOutcome:
+        """Withdraw a published reading and classify impacted schedule results."""
+        ts_sec = self.cut_guard.parse_ts(ts_iso)
+        request = ProbeRecallRequest(
+            reading=ProbeReadingKey(
+                kiln_id=str(kiln_id),
+                zone_id=str(zone_id),
+                probe_id=str(probe_id),
+                ts_utc_sec=float(ts_sec),
+            ),
+            reason=str(reason),
+            operator=str(operator),
+            idempotency_key=str(idempotency_key),
+            expected_fingerprint=expected_fingerprint,
+        )
+        return self.recall.withdraw_reading(request)
+
+    def replay_assembly_batch(self, batch_id: int) -> dict[str, Any]:
+        """Re-run an original assembly request with current withdrawals applied.
+
+        The original request payload is loaded from the immutable batch snapshot,
+        so retrospective review always reproduces the same inputs.  Two frames are
+        returned for comparison: ``original`` is the stored archive row and
+        ``replayed`` is the freshly assembled frame with withdrawn readings removed.
+        """
+        batch = self.store.get_assembly_batch(int(batch_id))
+        if batch is None:
+            raise InvalidKilnInputError(
+                f"Assembly batch {batch_id} not found",
+                error_code="E_RECALL_BATCH_NOT_FOUND",
+            )
+        replayed = self.assemble_features(batch["payload"])
+        original_archive = self.store.query_archive_records(limit=10_000)
+        original_rows = [r for r in original_archive if r["id"] in set(batch["archive_record_ids"])]
+        original_rows.sort(key=lambda r: r["id"])
+        return {
+            "ok": True,
+            "source_batch_id": int(batch_id),
+            "replay_batch_id": replayed["assembly_batch_id"],
+            "original_archive_record_ids": list(batch["archive_record_ids"]),
+            "replay_archive_record_ids": replayed["archive_record_ids"],
+            "original_archive": original_rows,
+            "replayed": replayed,
+        }
+
+    def resolve_suspended_results(self) -> RecomputeResolution:
+        """Replay every still-suspended zone result without withdrawn readings."""
+        suspended = self.recall.list_suspended_results()
+        if not suspended:
+            return RecomputeResolution(
+                assembly_batch_id=-1,
+                archive_record_id=-1,
+                replay_archive_record_id=None,
+                replay_batch_id=None,
+                resolved_zone_count=0,
+                remaining_suspended_zone_count=0,
+                zone_outcomes=(),
+            )
+        # Group suspended zones by their originating batch to replay once each.
+        batch_ids = sorted({int(row["assembly_batch_id"]) for row in suspended})
+        zone_outcomes: list[dict[str, Any]] = []
+        last_replay_batch_id: int | None = None
+        last_replay_archive_id: int | None = None
+        for batch_id in batch_ids:
+            replay = self.replay_assembly_batch(batch_id)
+            last_replay_batch_id = replay["replay_batch_id"]
+            last_replay_archive_id = (
+                replay["replay_archive_record_ids"][0]
+                if replay["replay_archive_record_ids"]
+                else None
+            )
+            replay_frames = {
+                f["kiln_id"]: f for f in replay["replayed"]["frames"]
+            }
+            for row in suspended:
+                if int(row["assembly_batch_id"]) != batch_id:
+                    continue
+                frame = replay_frames.get(row["kiln_id"])
+                diag = next(
+                    (d for d in (frame["zone_diagnostics"] if frame else []) if d["zone_id"] == row["zone_id"]),
+                    None,
+                )
+                new_tier = diag["tier_used"] if diag else "timber_species_baseline"
+                # A replayed result is now based only on currently valid readings.
+                self.store.update_provenance_disposition(int(row["id"]), DISPOSITION_RECOMPUTE)
+                zone_outcomes.append(
+                    {
+                        "provenance_id": int(row["id"]),
+                        "kiln_id": row["kiln_id"],
+                        "zone_id": row["zone_id"],
+                        "previous_tier": row["tier_used"],
+                        "replayed_tier": new_tier,
+                        "replay_batch_id": replay["replay_batch_id"],
+                    }
+                )
+        remaining = len(self.recall.list_suspended_results())
+        return RecomputeResolution(
+            assembly_batch_id=batch_ids[0],
+            archive_record_id=-1,
+            replay_archive_record_id=last_replay_archive_id,
+            replay_batch_id=last_replay_batch_id,
+            resolved_zone_count=len(zone_outcomes),
+            remaining_suspended_zone_count=remaining,
+            zone_outcomes=tuple(zone_outcomes),
+        )
+
+    def _source_reading_keys(
+        self,
+        fb_res: Any,
+        zone_cands: Sequence[SensorCandidate],
+        peer_pool: Sequence[SensorCandidate],
+        schedule_ts_utc: float,
+        kiln_id: str,
+    ) -> list[dict[str, Any]]:
+        """Extract the published reading identities behind a fallback resolution."""
+        if fb_res.tier_used == "live_probe":
+            match = next((c for c in zone_cands if c.probe_id == fb_res.selected_probe_id), None)
+            if match is None:
+                return []
+            return [reading_key_dict(kiln_id, match.zone_id, match.probe_id, match.ts_utc_sec)]
+        if fb_res.tier_used == "chamber_peer_probe":
+            # Mirror the engine's peer eligibility: sibling zones, fresh, non-OOD.
+            selected_ids = {
+                part.replace("PEER[", "").replace("]", "")
+                for part in fb_res.selected_probe_id.split("+")
+            } if fb_res.selected_probe_id.startswith("PEER[") else set()
+            keys: list[dict[str, Any]] = []
+            for peer in peer_pool:
+                if peer.probe_id not in selected_ids:
+                    continue
+                keys.append(reading_key_dict(kiln_id, peer.zone_id, peer.probe_id, peer.ts_utc_sec))
+            return keys
+        # timber_species_baseline uses no physical probe reading.
+        return []
+
     def assemble_features(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Assemble feature frames under the recall read lock.
+
+        The read side blocks while a withdrawal is pending/active, and the
+        withdrawn snapshot taken here guarantees no effective recall can leak
+        a withdrawn reading into a frame published after it.
+        """
+        self.recall.begin_assembly()
+        try:
+            withdrawn_keys = self.recall.withdrawn_keys_snapshot()
+            return self._assemble_features_impl(payload, withdrawn_keys)
+        finally:
+            self.recall.end_assembly()
+
+    def _assemble_features_impl(
+        self,
+        payload: dict[str, Any],
+        withdrawn_keys: set[tuple[str, str, str, float]],
+    ) -> dict[str, Any]:
         if not isinstance(payload, dict):
             raise InvalidKilnInputError("Payload must be a JSON object")
         kilns_raw = payload.get("kilns")
@@ -125,6 +315,10 @@ class TimberKilnEngine:
         kiln_meta: list[dict[str, Any]] = []
         leakage_total = 0
         ood_total = 0
+        withdrawn_filtered_total = 0
+        observed_readings: list[dict[str, Any]] = []
+        # Per-zone provenance accumulated in lock-step with diagnostics.
+        provenance_entries: list[dict[str, Any]] = []
         tier_totals: dict[str, int] = {
             "live_probe": 0,
             "chamber_peer_probe": 0,
@@ -151,6 +345,7 @@ class TimberKilnEngine:
 
             # Step 1: point-in-time guard & DAG check across all zones in kiln
             guard_reports = []
+            withdrawn_by_zone: dict[str, list[ProbeReadingInput]] = {}
             dag_acyclic = True
             for z_raw in zones_raw:
                 req = self.cut_guard.build_zone_guard_request(
@@ -162,23 +357,62 @@ class TimberKilnEngine:
                 )
                 leak_rep, dag_rep = self.cut_guard.guard_zone_telemetry(req, raise_on_cycle=True)
                 dag_acyclic = dag_acyclic and dag_rep.acyclic
+
+                # Recall filter: readings withdrawn before this assembly started
+                # must never enter a newly published feature frame.  They are
+                # tracked separately rather than silently dropped.
+                effective_probes: list[ProbeReadingInput] = []
+                withdrawn_in_zone: list[ProbeReadingInput] = []
+                for probe in leak_rep.allowed_probes:
+                    if _is_withdrawn(probe, withdrawn_keys):
+                        withdrawn_in_zone.append(probe)
+                    else:
+                        effective_probes.append(probe)
+                withdrawn_filtered_total += len(withdrawn_in_zone)
+                if withdrawn_in_zone:
+                    withdrawn_by_zone[leak_rep.zone_id] = withdrawn_in_zone
+                    leak_rep = replace(leak_rep, allowed_probes=tuple(effective_probes))
                 guard_reports.append((z_raw, leak_rep))
 
-            # Collect chamber peer pool strictly from point-in-time allowed probes
-            peer_pool: list[SensorCandidate] = []
+            # Record every effective (non-withdrawn, point-in-time) reading the
+            # pipeline actually observed, keyed for later recall matching.
             for _, leak_rep in guard_reports:
                 for p in leak_rep.allowed_probes:
-                    peer_pool.append(
-                        SensorCandidate(
-                            probe_id=p.probe_id,
-                            zone_id=p.zone_id,
-                            ts_utc_sec=p.ts_utc_sec,
-                            dry_bulb_c=p.dry_bulb_c,
-                            wet_bulb_c=p.wet_bulb_c,
-                            core_mc_pct=p.core_mc_pct,
-                            shell_mc_pct=p.shell_mc_pct,
-                        )
+                    rk = reading_key_dict(kiln_id, p.zone_id, p.probe_id, p.ts_utc_sec)
+                    observed_readings.append(
+                        {
+                            "kiln_id": kiln_id,
+                            "zone_id": p.zone_id,
+                            "probe_id": p.probe_id,
+                            "ts_utc_sec": p.ts_utc_sec,
+                            "fingerprint": compute_reading_fingerprint(
+                                rk,
+                                {
+                                    "dry_bulb_c": float(p.dry_bulb_c),
+                                    "wet_bulb_c": float(p.wet_bulb_c),
+                                    "core_mc_pct": float(p.core_mc_pct),
+                                    "shell_mc_pct": float(p.shell_mc_pct),
+                                },
+                            ),
+                        }
                     )
+
+            # Collect chamber peer pool strictly from effective allowed probes
+            peer_pool: list[SensorCandidate] = []
+            peer_index: dict[tuple[str, str, float], SensorCandidate] = {}
+            for _, leak_rep in guard_reports:
+                for p in leak_rep.allowed_probes:
+                    cand = SensorCandidate(
+                        probe_id=p.probe_id,
+                        zone_id=p.zone_id,
+                        ts_utc_sec=p.ts_utc_sec,
+                        dry_bulb_c=p.dry_bulb_c,
+                        wet_bulb_c=p.wet_bulb_c,
+                        core_mc_pct=p.core_mc_pct,
+                        shell_mc_pct=p.shell_mc_pct,
+                    )
+                    peer_pool.append(cand)
+                    peer_index[(p.zone_id, p.probe_id, float(p.ts_utc_sec))] = cand
 
             # Step 2 & 3: 3-tier fallback + OOD check + schema version bridge per zone
             zone_vectors: list[ZoneFeatureVector] = []
@@ -216,6 +450,17 @@ class TimberKilnEngine:
                 kiln_tiers[fb_res.tier_used] = kiln_tiers.get(fb_res.tier_used, 0) + 1
                 kiln_ood_rejected += len(fb_res.ood_rejected_probes)
 
+                # Determine the exact published readings feeding this zone result:
+                # live -> the single selected probe; peer -> the synthesized peer
+                # set; baseline -> no physical reading (no recall impact).
+                source_reading_keys = self._source_reading_keys(
+                    fb_res=fb_res,
+                    zone_cands=zone_cands,
+                    peer_pool=peer_pool,
+                    schedule_ts_utc=leak_rep.schedule_ts_utc,
+                    kiln_id=kiln_id,
+                )
+
                 src_ver = int(z_raw.get("schema_version", 1))
                 bridged = self.ver_bridge.convert(
                     TimberSchemaInput(
@@ -247,8 +492,20 @@ class TimberKilnEngine:
                         "helmholtz_energy": fb_res.helmholtz_energy,
                         "ood_rejected_probes": list(fb_res.ood_rejected_probes),
                         "leakage_blocked_count": leak_rep.leakage_blocked_count,
+                        "withdrawn_probe_ids": [p.probe_id for p in withdrawn_by_zone.get(leak_rep.zone_id, [])],
+                        "source_reading_keys": source_reading_keys,
                         "historical_crack_rate": leak_rep.historical_crack_rate,
                         "bridged_fields": bridged.fields,
+                    }
+                )
+                provenance_entries.append(
+                    {
+                        "kiln_id": kiln_id,
+                        "zone_id": leak_rep.zone_id,
+                        "schedule_ts_iso": schedule_ts_iso,
+                        "tier_used": fb_res.tier_used,
+                        "selected_probe_id": fb_res.selected_probe_id,
+                        "source_reading_keys": source_reading_keys,
                     }
                 )
 
@@ -303,15 +560,33 @@ class TimberKilnEngine:
             )
             archive_ids.append(self.feat_log.record(entry))
 
+        # Step 6: persist an immutable assembly snapshot plus reading
+        # observations and per-zone provenance so recalls can (a) validate the
+        # withdrawn reading, (b) classify every impacted schedule result, and
+        # (c) replay the original request bit-for-bit during retrospective review.
+        batch_id = self.store.create_assembly_batch(
+            payload=payload,
+            config_hash=active.config_hash,
+            archive_record_ids=archive_ids,
+        )
+        self.store.record_observed_readings(observed_readings, assembly_batch_id=batch_id)
+        archive_id_by_kiln = {meta["kiln_id"]: rid for meta, rid in zip(kiln_meta, archive_ids)}
+        for prov in provenance_entries:
+            prov["assembly_batch_id"] = batch_id
+            prov["archive_record_id"] = archive_id_by_kiln[prov["kiln_id"]]
+        self.store.record_zone_provenance(provenance_entries)
+
         return {
             "ok": True,
             "active_contract": asdict(active),
             "target_schema_version": target_schema,
+            "assembly_batch_id": batch_id,
             "batch_size": batch_frame.batch_size,
             "padded_zone_width": batch_frame.padded_zone_width,
             "feature_names": list(batch_frame.feature_names),
             "leakage_blocked_total": leakage_total,
             "ood_reject_total": ood_total,
+            "withdrawn_filtered_total": withdrawn_filtered_total,
             "fallback_tier_totals": tier_totals,
             "archive_record_ids": archive_ids,
             "frames": [
@@ -366,6 +641,21 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
     p_logs.add_argument("--limit", type=int, default=20)
     p_logs.add_argument("--export", default="", help="Optional JSON snapshot export path")
 
+    p_recall = sub.add_parser("recall", help="Withdraw a published probe reading and classify impacts")
+    p_recall.add_argument("--kiln-id", required=True)
+    p_recall.add_argument("--zone-id", required=True)
+    p_recall.add_argument("--probe-id", required=True)
+    p_recall.add_argument("--ts", required=True, help="Reading timestamp (ISO-8601 with Z or offset)")
+    p_recall.add_argument("--idempotency-key", required=True, help="Stable key making retries safe")
+    p_recall.add_argument("--operator", default="cli_operator")
+    p_recall.add_argument("--reason", default="cli probe reading recall")
+    p_recall.add_argument("--expected-fingerprint", default=None)
+
+    p_replay = sub.add_parser("replay", help="Replay an assembly batch with current withdrawals applied")
+    p_replay.add_argument("--batch-id", type=int, required=True)
+
+    p_resolve = sub.add_parser("resolve-suspended", help="Recompute all currently suspended zone results")
+
     args = parser.parse_args(argv)
     engine = TimberKilnEngine(db_path=args.db_path)
 
@@ -410,6 +700,23 @@ def run_cli(argv: list[str] | None = None) -> dict[str, Any]:
             exp = engine.feat_log.export_snapshot(args.export, active.config_hash, limit=args.limit)
             res["export"] = asdict(exp)
         return res
+    if args.command == "recall":
+        outcome = engine.recall_probe_reading(
+            kiln_id=args.kiln_id,
+            zone_id=args.zone_id,
+            probe_id=args.probe_id,
+            ts_iso=args.ts,
+            reason=args.reason,
+            operator=args.operator,
+            idempotency_key=args.idempotency_key,
+            expected_fingerprint=args.expected_fingerprint,
+        )
+        return {"ok": True, "recall": asdict(outcome)}
+    if args.command == "replay":
+        return engine.replay_assembly_batch(args.batch_id)
+    if args.command == "resolve-suspended":
+        resolution = engine.resolve_suspended_results()
+        return {"ok": True, "resolution": asdict(resolution)}
     raise InvalidKilnInputError(f"Unsupported command: {args.command}")
 
 
