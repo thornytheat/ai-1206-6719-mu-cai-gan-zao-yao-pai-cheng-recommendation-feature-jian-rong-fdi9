@@ -1,0 +1,32 @@
+{
+  "migration_suite_id": "species-contract-2026-12",
+  "initial_contract": {
+    "contract_key": "timber_drying_schedule",
+    "version": 1,
+    "schema_version": 2,
+    "notes": "Initial v2 EMC gradient baseline"
+  },
+  "upgrade_steps": [
+    {
+      "action": "upgrade",
+      "expected_version": 1,
+      "target_schema_version": 3,
+      "operator": "kiln_lead_engineer",
+      "reason": "Enable species-thickness stress curve features for hardwood batches"
+    },
+    {
+      "action": "stale_upgrade",
+      "expected_version": 1,
+      "target_schema_version": 3,
+      "operator": "stale_ci_worker",
+      "reason": "Concurrent stale submission expected to fail optimistic lock"
+    },
+    {
+      "action": "rollback",
+      "expected_version": 2,
+      "target_schema_version": 2,
+      "operator": "kiln_lead_engineer",
+      "reason": "Revert to v2 EMC gradient for maintenance audit"
+    }
+  ]
+}

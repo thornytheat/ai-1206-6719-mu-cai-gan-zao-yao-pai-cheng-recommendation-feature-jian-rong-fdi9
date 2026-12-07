@@ -1,0 +1,89 @@
+{
+  "catalog_revision": "2026.12.01",
+  "species": {
+    "white_oak": {
+      "display_name": "白橡木 (Quercus alba)",
+      "fiber_saturation_pct": 28.5,
+      "target_core_mc_pct": 8.0,
+      "baseline_dry_bulb_c": 62.0,
+      "baseline_wet_bulb_c": 54.0,
+      "baseline_core_mc_pct": 14.5,
+      "baseline_shell_mc_pct": 11.2,
+      "reference_thickness_mm": 38.0,
+      "stress_modulus_kpa": 11200.0,
+      "crack_sensitivity": 0.84,
+      "safe_dry_bulb_range_c": [38.0, 76.0],
+      "safe_depression_range_c": [2.0, 18.0]
+    },
+    "black_walnut": {
+      "display_name": "黑胡桃 (Juglans nigra)",
+      "fiber_saturation_pct": 26.0,
+      "target_core_mc_pct": 7.5,
+      "baseline_dry_bulb_c": 58.0,
+      "baseline_wet_bulb_c": 51.0,
+      "baseline_core_mc_pct": 13.0,
+      "baseline_shell_mc_pct": 10.4,
+      "reference_thickness_mm": 32.0,
+      "stress_modulus_kpa": 9800.0,
+      "crack_sensitivity": 0.72,
+      "safe_dry_bulb_range_c": [36.0, 72.0],
+      "safe_depression_range_c": [2.0, 16.0]
+    },
+    "european_beech": {
+      "display_name": "欧洲山毛榉 (Fagus sylvatica)",
+      "fiber_saturation_pct": 31.0,
+      "target_core_mc_pct": 8.5,
+      "baseline_dry_bulb_c": 60.0,
+      "baseline_wet_bulb_c": 52.5,
+      "baseline_core_mc_pct": 16.0,
+      "baseline_shell_mc_pct": 12.1,
+      "reference_thickness_mm": 40.0,
+      "stress_modulus_kpa": 10600.0,
+      "crack_sensitivity": 0.88,
+      "safe_dry_bulb_range_c": [35.0, 74.0],
+      "safe_depression_range_c": [1.5, 16.5]
+    },
+    "hard_maple": {
+      "display_name": "硬枫木 (Acer saccharum)",
+      "fiber_saturation_pct": 27.0,
+      "target_core_mc_pct": 7.8,
+      "baseline_dry_bulb_c": 64.0,
+      "baseline_wet_bulb_c": 55.0,
+      "baseline_core_mc_pct": 13.8,
+      "baseline_shell_mc_pct": 10.8,
+      "reference_thickness_mm": 30.0,
+      "stress_modulus_kpa": 12100.0,
+      "crack_sensitivity": 0.76,
+      "safe_dry_bulb_range_c": [40.0, 78.0],
+      "safe_depression_range_c": [2.0, 19.0]
+    },
+    "scots_pine": {
+      "display_name": "樟子松 (Pinus sylvestris)",
+      "fiber_saturation_pct": 29.0,
+      "target_core_mc_pct": 10.0,
+      "baseline_dry_bulb_c": 70.0,
+      "baseline_wet_bulb_c": 58.0,
+      "baseline_core_mc_pct": 15.2,
+      "baseline_shell_mc_pct": 12.6,
+      "reference_thickness_mm": 45.0,
+      "stress_modulus_kpa": 7600.0,
+      "crack_sensitivity": 0.45,
+      "safe_dry_bulb_range_c": [42.0, 88.0],
+      "safe_depression_range_c": [2.5, 24.0]
+    },
+    "asian_ash": {
+      "display_name": "水曲柳 (Fraxinus mandshurica)",
+      "fiber_saturation_pct": 28.0,
+      "target_core_mc_pct": 8.2,
+      "baseline_dry_bulb_c": 61.0,
+      "baseline_wet_bulb_c": 53.0,
+      "baseline_core_mc_pct": 14.0,
+      "baseline_shell_mc_pct": 11.1,
+      "reference_thickness_mm": 35.0,
+      "stress_modulus_kpa": 10100.0,
+      "crack_sensitivity": 0.69,
+      "safe_dry_bulb_range_c": [38.0, 75.0],
+      "safe_depression_range_c": [2.0, 17.0]
+    }
+  }
+}

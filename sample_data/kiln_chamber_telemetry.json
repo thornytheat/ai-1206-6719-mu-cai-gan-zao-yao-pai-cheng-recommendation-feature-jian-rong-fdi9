@@ -1,0 +1,131 @@
+{
+  "dataset_id": "kiln-telemetry-2026-12-06",
+  "kilns": [
+    {
+      "kiln_id": "KILN-OAK-01",
+      "species": "white_oak",
+      "board_thickness_mm": 38.0,
+      "schedule_ts": "2026-12-06T08:00:00Z",
+      "lookback_sec": 3600,
+      "target_schema_version": 3,
+      "zones": [
+        {
+          "zone_id": "Z1-FRONT",
+          "schema_version": 2,
+          "probes": [
+            {
+              "probe_id": "P-OAK-1A",
+              "ts": "2026-12-06T15:58:00+08:00",
+              "dry_bulb_c": 61.8,
+              "wet_bulb_c": 53.6,
+              "core_mc_pct": 14.2,
+              "shell_mc_pct": 10.9
+            },
+            {
+              "probe_id": "P-OAK-1A-FUTURE",
+              "ts": "2026-12-06T08:15:00Z",
+              "dry_bulb_c": 75.0,
+              "wet_bulb_c": 50.0,
+              "core_mc_pct": 7.9,
+              "shell_mc_pct": 6.4
+            }
+          ],
+          "crack_labels": [
+            {
+              "label_id": "CRK-HIST-01",
+              "ts": "2026-12-06T07:30:00Z",
+              "crack_rate": 0.018
+            },
+            {
+              "label_id": "CRK-POST-DRY-LEAK",
+              "ts": "2026-12-06T10:30:00Z",
+              "crack_rate": 0.42
+            }
+          ]
+        },
+        {
+          "zone_id": "Z2-MID",
+          "schema_version": 1,
+          "probes": [
+            {
+              "probe_id": "P-OAK-2A",
+              "ts": "2026-12-06T07:57:30Z",
+              "dry_bulb_c": 62.4,
+              "wet_bulb_c": 54.1,
+              "core_mc_pct": 14.8,
+              "shell_mc_pct": 11.4
+            }
+          ],
+          "crack_labels": [
+            {
+              "label_id": "CRK-HIST-02",
+              "ts": "2026-12-06T07:45:00Z",
+              "crack_rate": 0.021
+            }
+          ]
+        },
+        {
+          "zone_id": "Z3-REAR",
+          "schema_version": 3,
+          "probes": [
+            {
+              "probe_id": "P-OAK-3A",
+              "ts": "2026-12-06T07:59:10Z",
+              "dry_bulb_c": 61.5,
+              "wet_bulb_c": 53.9,
+              "core_mc_pct": 14.0,
+              "shell_mc_pct": 10.7
+            }
+          ],
+          "crack_labels": []
+        }
+      ]
+    },
+    {
+      "kiln_id": "KILN-WALNUT-02",
+      "species": "black_walnut",
+      "board_thickness_mm": 32.0,
+      "schedule_ts": "2026-12-06T08:00:00Z",
+      "lookback_sec": 3600,
+      "target_schema_version": 3,
+      "zones": [
+        {
+          "zone_id": "Z1-TOP",
+          "schema_version": 2,
+          "probes": [
+            {
+              "probe_id": "P-WAL-1T",
+              "ts": "2026-12-06T07:58:20Z",
+              "dry_bulb_c": 58.4,
+              "wet_bulb_c": 51.2,
+              "core_mc_pct": 12.7,
+              "shell_mc_pct": 10.1
+            }
+          ],
+          "crack_labels": [
+            {
+              "label_id": "CRK-WAL-HIST",
+              "ts": "2026-12-06T07:10:00Z",
+              "crack_rate": 0.012
+            }
+          ]
+        },
+        {
+          "zone_id": "Z2-BOT",
+          "schema_version": 2,
+          "probes": [
+            {
+              "probe_id": "P-WAL-2B",
+              "ts": "2026-12-06T07:59:00Z",
+              "dry_bulb_c": 57.9,
+              "wet_bulb_c": 50.8,
+              "core_mc_pct": 13.1,
+              "shell_mc_pct": 10.5
+            }
+          ],
+          "crack_labels": []
+        }
+      ]
+    }
+  ]
+}

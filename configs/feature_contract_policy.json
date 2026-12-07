@@ -1,0 +1,53 @@
+{
+  "default_contract_version": 2,
+  "supported_versions": [1, 2, 3],
+  "schema_generations": {
+    "1": {
+      "name": "v1_core_moisture",
+      "fields": ["dry_bulb_c", "wet_bulb_c", "core_mc_pct", "shell_mc_pct"]
+    },
+    "2": {
+      "name": "v2_emc_gradient",
+      "fields": [
+        "dry_bulb_c",
+        "wet_bulb_c",
+        "core_mc_pct",
+        "shell_mc_pct",
+        "wet_bulb_depression_c",
+        "emc_pct",
+        "moisture_gradient_pct_per_mm"
+      ]
+    },
+    "3": {
+      "name": "v3_species_stress_curve",
+      "fields": [
+        "dry_bulb_c",
+        "wet_bulb_c",
+        "core_mc_pct",
+        "shell_mc_pct",
+        "wet_bulb_depression_c",
+        "emc_pct",
+        "moisture_gradient_pct_per_mm",
+        "fiber_saturation_ratio",
+        "stress_index",
+        "target_mc_delta"
+      ]
+    }
+  },
+  "welford": {
+    "variance_epsilon": 1e-6,
+    "min_samples_for_std": 2
+  },
+  "sensor_fallback": {
+    "max_live_probe_age_sec": 300,
+    "max_peer_probe_age_sec": 900,
+    "ood_energy_threshold": 6.5,
+    "calibration_temperature": 1.45,
+    "min_calibrated_confidence": 0.35
+  },
+  "frame_packing": {
+    "max_zones_per_kiln": 8,
+    "pad_value": 0.0,
+    "batch_invariance_atol": 1e-9
+  }
+}

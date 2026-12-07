@@ -1,0 +1,18 @@
+services:
+  timber-kiln-feats:
+    build: .
+    container_name: timber-kiln-feats
+    ports:
+      - "19219:8000"
+    environment:
+      TKF_HOST: "0.0.0.0"
+      TKF_PORT: "8000"
+      TKF_DB_PATH: "/app/data/timber_kiln.sqlite3"
+      TKF_EXPORT_DIR: "/app/data/exports"
+      TKF_CONFIG_DIR: "/app/configs"
+    volumes:
+      - tkf_feats_data:/app/data
+    restart: unless-stopped
+
+volumes:
+  tkf_feats_data:

@@ -1,0 +1,82 @@
+{
+  "scenario_batch_id": "degraded-dropout-2026-12-06",
+  "kilns": [
+    {
+      "kiln_id": "KILN-BEECH-DEGRADED",
+      "species": "european_beech",
+      "board_thickness_mm": 40.0,
+      "schedule_ts": "2026-12-06T09:00:00Z",
+      "lookback_sec": 3600,
+      "target_schema_version": 3,
+      "zones": [
+        {
+          "zone_id": "Z1-LIVE-OK",
+          "schema_version": 2,
+          "probes": [
+            {
+              "probe_id": "P-BCH-1",
+              "ts": "2026-12-06T08:58:30Z",
+              "dry_bulb_c": 59.6,
+              "wet_bulb_c": 52.1,
+              "core_mc_pct": 15.8,
+              "shell_mc_pct": 12.0
+            }
+          ],
+          "crack_labels": [
+            {
+              "label_id": "CRK-BCH-FUTURE",
+              "ts": "2026-12-06T09:40:00Z",
+              "crack_rate": 0.61
+            }
+          ]
+        },
+        {
+          "zone_id": "Z2-PEER-FALLBACK",
+          "schema_version": 2,
+          "probes": [
+            {
+              "probe_id": "P-BCH-2-STALE",
+              "ts": "2026-12-06T08:15:00Z",
+              "dry_bulb_c": 59.0,
+              "wet_bulb_c": 52.0,
+              "core_mc_pct": 16.4,
+              "shell_mc_pct": 12.5
+            }
+          ],
+          "crack_labels": []
+        },
+        {
+          "zone_id": "Z3-OOD-CORRUPT",
+          "schema_version": 1,
+          "probes": [
+            {
+              "probe_id": "P-BCH-3-OOD",
+              "ts": "2026-12-06T08:59:15Z",
+              "dry_bulb_c": 46.0,
+              "wet_bulb_c": 68.5,
+              "core_mc_pct": 245.0,
+              "shell_mc_pct": -4.0
+            }
+          ],
+          "crack_labels": []
+        }
+      ]
+    },
+    {
+      "kiln_id": "KILN-ASH-ALL-OFFLINE",
+      "species": "asian_ash",
+      "board_thickness_mm": 35.0,
+      "schedule_ts": "2026-12-06T09:00:00Z",
+      "lookback_sec": 3600,
+      "target_schema_version": 3,
+      "zones": [
+        {
+          "zone_id": "Z1-TOTAL-BLACKOUT",
+          "schema_version": 1,
+          "probes": [],
+          "crack_labels": []
+        }
+      ]
+    }
+  ]
+}
